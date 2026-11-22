@@ -34,7 +34,7 @@ int main(int argc, char *argv[]){
         }
         else if(command_with_pipe(line)){ 
             parse_pipes(line, pipereqs, &pipereqc);
-            launch_program_pipe(pipereqs, pipereqc);
+            launch_program_pipe(pipereqs, pipereqc, args, argsc);
             reap();
         }
         else if(command_with_redirection(line)){

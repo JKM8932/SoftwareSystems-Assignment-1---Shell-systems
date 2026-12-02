@@ -48,6 +48,7 @@ void extract_subshell(char line[], char subshell_line[], char tail_line[]);
 int command_with_redirection(char line[]);
 int command_with_pipe(char line[]);
 int command_with_batch(char line[]);
+int glob_command(char line[]);
 int is_subshell(char line[]);
 void not_batch(char line[], char lwd[]);
 

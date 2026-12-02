@@ -8,7 +8,7 @@ ROOT="$(pwd)"
 
 gcc *.c -o s3 || { echo "BUILD FAILED"; exit 1; }
 
-WORK="$(mktemp -d)"
+WORK="$(cd "$(mktemp -d)" && pwd -P)"
 trap 'rm -rf "$WORK"' EXIT
 
 PASS=0

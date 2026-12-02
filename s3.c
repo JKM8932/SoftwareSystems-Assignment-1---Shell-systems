@@ -20,6 +20,7 @@ void read_command_line(char line[], char lwd[])
     char shell_prompt[MAX_PROMPT_LEN];
     construct_shell_prompt(shell_prompt, lwd);
     printf("%s", shell_prompt);
+    fflush(stdout);                                         // empty buffer. for many self-done tests, this is not needed. computer automated tests though (shell script), this is needed
 
     if (fgets(line, MAX_LINE, stdin) == NULL)
     {
@@ -37,7 +38,6 @@ void init_lwd(char lwd[])
 {
     getcwd(lwd, MAX_PROMPT_LEN - 6);
 }
-
 // Checks if "cd" (change directory) is called as a command
 int is_cd(char line[])
 {
@@ -151,6 +151,55 @@ void parse_batch(char line[], char *batches[], int *batchnum)
     }
     batches[(*batchnum)] = NULL;
 }
+
+// Split command line into subshell segment and non-subshell segment (tail_line);
+void extract_subshell(char line[], char subshell_line[], char tail_line[]){
+    if (line == NULL || subshell_line == NULL || tail_line == NULL) 
+        return;
+
+    // if line has a bunch of ' '
+    int i = 0;
+    while (line[i] == ' ' || line[i] == '\t') 
+        i++;
+
+    if (line[i] != '('){
+        subshell_line[0] = '\0';
+        tail_line[0] = '\0';
+        return;
+    }
+    // it is ok to terminate here, because extract_subshell is either the first part of a command line, or its the first part of a batch anyways (batch checks for subshell first)
+
+    i++;
+    int depth = 1;
+    int j = 0;
+    int fully_closed = 0;
+    while (line[i] != '\0'){
+        if (line[i] == '('){
+            depth++;
+            subshell_line[j++] = line[i++];
+        }
+        else if (line[i] == ')'){
+            depth--;
+            if (depth == 0){
+                fully_closed = 1;
+                i++;
+                break;
+            }
+            subshell_line[j++] = line[i++];
+        }
+        else {
+            subshell_line[j++] = line[i++];
+        }
+    }
+    subshell_line[j] = '\0';
+
+    int tail_len = 0;
+    if (fully_closed){
+        while (line[i] != '\0') tail_line[tail_len++] = line[i++];
+    }
+    tail_line[tail_len] = '\0';
+}
+
 //// ---------------------------------------------------------
 //// Checker function calls
 
@@ -236,51 +285,59 @@ int is_subshell(char line[])                        // check
 }
 
 //// ---------------------------------------------------------
-//// Launch related functions
+//// General function
 
-/// Subshell
-// Subshell initation
-void extract_subshell(char line[], char subshell_line[], char tail_line[]){
-    if (line == NULL || subshell_line == NULL || tail_line == NULL) return;
+void not_batch(char line[], char lwd[]){
+    //Stores pointers to command arguments.
+    ///The first element of the array is the command name.
+    char *args[MAX_ARGS];
 
-    int i = 0;
-    while (line[i] == ' ' || line[i] == '\t') i++;
-    if (line[i] != '('){
-        subshell_line[0] = '\0';
-        tail_line[0] = '\0';
-        return;
+    ///Stores the number of arguments
+    int argsc = 0;
+
+    // cd
+    if (is_cd(line)){
+        parse_command(line, args, &argsc);
+        run_cd(args, argsc, lwd); 
     }
 
-    i++;
-    int depth = 1;
-    int j = 0;
-    int fully_closed = 0;
-    while (line[i] != '\0'){
-        if (line[i] == '('){
-            depth++;
-            subshell_line[j++] = line[i++];
-        }
-        else if (line[i] == ')'){
-            depth--;
-            if (depth == 0){
-                fully_closed = 1;
-                i++;
-                break;
-            }
-            subshell_line[j++] = line[i++];
-        }
-        else {
-            subshell_line[j++] = line[i++];
-        }
+    // Pipe
+    else if (command_with_pipe(line)){
+        ///Stores the individual pipe processes
+        char *pipereqs[MAX_LINE];
+        ///Stores the number of individual pipe commands
+        int pipereqc = 0;
+        parse_pipes(line, pipereqs, &pipereqc);
+        launch_program_pipe(pipereqs, pipereqc);
     }
-    subshell_line[j] = '\0';
+    
+    // by default, subshell is put here as the program gives priority to batch, cd, or pipe first
+    // inside of batches, each batch is checked from left to right
+    // cd and pipe will be checked, and both will fail if the observed batch is a subshell (and not a subshell that is piped)
+    // is_cd checks the first two characters, and command_with_pipe has checks for whether it is nested in a subshell
+    else if (is_subshell(line)){
+        char subshell_line[MAX_LINE];
+        char tail_line[MAX_LINE];
+        extract_subshell(line, subshell_line, tail_line);
+        launch_subshell(subshell_line, tail_line);
 
-    int tail_len = 0;
-    if (fully_closed){
-        while (line[i] != '\0') tail_line[tail_len++] = line[i++];
     }
-    tail_line[tail_len] = '\0';
+
+    // Redirection
+    else if (command_with_redirection(line)){
+        parse_command(line, args, &argsc);
+        launch_program_with_redirection(args, argsc, NULL, NULL);
+    }
+
+    // Basic
+    else {
+        parse_command(line, args, &argsc);
+        launch_program(args, argsc, NULL, NULL);
+    }
 }
+
+//// ---------------------------------------------------------
+//// Launch related functions
 
 /// Basic
 // Basic child function
@@ -388,7 +445,6 @@ void child_with_input_redirected(char *args[], int argsc, char *in_loc)
     close(fd_read);                                                             // close original fd_read after
 }
 
-// Remove redirection tokens before passing the remaining argv to execvp.
 void child_redir_args_cleanup(char *args[]){
     for (int i = 0; args[i] != NULL; i++){
         if (strcmp(args[i], ">") == 0 || strcmp(args[i], "<") == 0 || strcmp(args[i], ">>") == 0){
@@ -398,8 +454,7 @@ void child_redir_args_cleanup(char *args[]){
     }
 }
 
-void child_redirection_handler(char *args[], int argsc, int *FD_PREAD, int *FD_PWRITE,
-                               char *in_loc, char *out_loc, int flagin, int flagout){
+void child_redirection_handler(char *args[], int argsc, int *FD_PREAD, int *FD_PWRITE, char *in_loc, char *out_loc, int flagin, int flagout){
     if (flagin){
         child_with_input_redirected(args, argsc, in_loc);
         if (FD_PWRITE != NULL){
@@ -417,8 +472,7 @@ void child_redirection_handler(char *args[], int argsc, int *FD_PREAD, int *FD_P
     child_redir_args_cleanup(args);
 }
 
-void locate_redirection_locations(char *args[], char **in_loc, char **out_loc,
-                                  int *flagin, int *flagout){
+void locate_redirection_locations(char *args[], char **in_loc, char **out_loc, int *flagin, int *flagout){
     for (int i = 0; args[i] != NULL; i++){
         if (strcmp(args[i], "<") == 0){
             if (args[i + 1] == NULL){
@@ -433,6 +487,7 @@ void locate_redirection_locations(char *args[], char **in_loc, char **out_loc,
             *flagin = 1;
         }
 
+        // args[i] = >, or args[i] = >>
         if (strcmp(args[i], ">") == 0 || strcmp(args[i], ">>") == 0){
             if (args[i + 1] == NULL){
                 fprintf(stderr, "missing argument for output redirection!\n");
@@ -441,8 +496,9 @@ void locate_redirection_locations(char *args[], char **in_loc, char **out_loc,
             *out_loc = args[i + 1];
             *flagout = 1;
         }
+        // args[i] = >>(giberrish) -> it is not a ' ' due to parsing, so it's NULL or an argument. I
         else if (args[i][0] == '>' && args[i][1] == '>'){
-            *out_loc = args[i] + 2;
+            *out_loc = args[i] + 2;                         // position wise, this is the same as args[i][2], however, args[i][2] returns a character only, whereas args[i]+2 would return a string
             *flagout = 1;
         }
         else if (args[i][0] == '>' && args[i][1] != '\0'){
@@ -473,9 +529,11 @@ void launch_program_with_redirection(char *args[], int argsc, int *FD_PREAD, int
 
 
 /// Pipes
-void launch_program_pipe(char *pipereqs[], int pipereqc, char *args[], int argsc)
+void launch_program_pipe(char *pipereqs[], int pipereqc)
 {
     int prev_FD_PREAD = -1;
+    char *args[MAX_ARGS];
+    int argsc = 0;
 
     for (int i = 0; i < pipereqc; i++){
         int redir = command_with_redirection(pipereqs[i]);
@@ -511,88 +569,33 @@ void launch_program_pipe(char *pipereqs[], int pipereqc, char *args[], int argsc
 
 /// Batch
 // launch function for batch command lines
-void launch_program_batch(char *batches[], int batchnum, char *pipereqs[], int pipereqc, char *args[], int argsc, char lwd[])
+void launch_program_batch(char *batches[], int batchnum, char lwd[])
 {
     for (int i = 0; i < batchnum; i++){
-        if (is_subshell(batches[i])){
-            char subshell_line[MAX_LINE], tail_line[MAX_LINE];
-            extract_subshell(batches[i], subshell_line, tail_line);
-            launch_subshell(subshell_line, tail_line);
-        }
-        else if (is_cd(batches[i])){
-            parse_command(batches[i], args, &argsc);
-            run_cd(args, argsc, lwd); 
-        }
-        else if (command_with_pipe(batches[i])){
-            parse_pipes(batches[i], pipereqs, &pipereqc);
-            launch_program_pipe(pipereqs, pipereqc, args, argsc);
-        }
-        else if (command_with_redirection(batches[i])){
-            parse_command(batches[i], args, &argsc);
-            launch_program_with_redirection(args, argsc, NULL, NULL);
-        }
-        else {
-            parse_command(batches[i], args, &argsc);
-            launch_program(args, argsc, NULL, NULL);
-        }
+        not_batch(batches[i], lwd);
     }
-
 }
 
+/// Subshell
+// this is the subshell fork child function, it's basically like main/launch_program_batch
 void child_subshell_handler(char subshell[]){
-    char *args[MAX_ARGS];
-    int argsc = 0;
-    char *pipereqs[MAX_LINE];
-    int pipereqc = 0;
+    char lwd[MAX_PROMPT_LEN-6];
+    init_lwd(lwd);
 
     if (command_with_batch(subshell)){
-        char lwd[MAX_PROMPT_LEN - 6];
         char *batches[MAX_LINE];
         int batchnum = 0;
-        init_lwd(lwd);
         parse_batch(subshell, batches, &batchnum);
-        launch_program_batch(batches, batchnum, pipereqs, pipereqc, args, argsc, lwd);
+        launch_program_batch(batches, batchnum, lwd);
     }
-
-    else if (command_with_pipe(subshell)){
-        parse_pipes(subshell, pipereqs, &pipereqc);
-        launch_program_pipe(pipereqs, pipereqc, args, argsc);
+    else{
+        not_batch(subshell, lwd); 
     }
-
-    else if (is_subshell(subshell)){
-        char nested_subshell[MAX_LINE], nested_tail[MAX_LINE];
-        extract_subshell(subshell, nested_subshell, nested_tail);
-        launch_subshell(nested_subshell, nested_tail);
-    }
-
-    else {
-        char *args[MAX_ARGS];
-        int argsc = 0;
-        int redir = command_with_redirection(subshell);
-
-        parse_command(subshell, args, &argsc);
-
-        if (argsc == 0) {
-            exit(0);
-        }
-
-        if (strcmp(args[0], "cd") == 0){
-            char lwd[MAX_PROMPT_LEN - 6];
-            init_lwd(lwd);
-            run_cd(args, argsc, lwd);
-        }
-
-        else if (redir){
-            launch_program_with_redirection(args, argsc, NULL, NULL);
-        }
-
-        else {
-            launch_program(args, argsc, NULL, NULL);
-        }
-    }
+    // exit(0) is needed here as subshell is a forked process
     exit(0);
 }
 
+// this is the main "parent" function that creates the fork for a valid subshell
 void launch_subshell(char subshell[], char tail_line[])
 {
     char *tail_args[MAX_ARGS];

@@ -77,16 +77,33 @@ void run_cd(char *args[], int argsc, char lwd[])
 // Basic, splits into arguments
 void parse_command(char line[], char *args[], int *argsc)
 {
+    static glob_t glob_buffer;
+    static int glob_used = 0;
     char *token = strtok(line, " \t");
     *argsc = 0;
+
+    if (glob_used){
+        globfree(&glob_buffer);
+        glob_used = 0; 
+    }
+
     while (token != NULL && *argsc < MAX_ARGS - 1)
     {
-        args[(*argsc)++] = token;
+        if (glob_command(token)){
+            glob(token, GLOB_NOCHECK, NULL, &glob_buffer);
+            for (int i = 0; i < glob_buffer.gl_pathc && *argsc < MAX_ARGS - 1; i++){
+                args[(*argsc)++] = glob_buffer.gl_pathv[i];
+            }
+            glob_used = 1;                                                              // next time parse is used, it will know glob has been used in the previous parse, so it clears the previous globbed contents
+        }
+        else{
+            args[(*argsc)++] = token;
+        }
         token = strtok(NULL, " ");
     }
-    
     args[*argsc] = NULL; ///args must be null terminated
 }
+
 // Pipes, split into pipe requests
 void parse_pipes(char line[], char *pipereqs[], int *pipereqc)
 {
@@ -217,7 +234,6 @@ int command_with_redirection(char line[])
 // Checks if there is pipe symbol ('|')
 int command_with_pipe(char line[])
 {
-
     if (line == NULL) return 0;
 
     int depth = 0;
@@ -281,6 +297,24 @@ int is_subshell(char line[])                        // check
         }
     }
 
+    return 0;
+}
+
+int glob_command(char line[]){
+    if (line == NULL) return 0;
+
+    int depth = 0;
+    for (int i = 0; line[i] != '\0'; i++){
+        if (line[i] == '('){
+            depth++;
+        }
+        else if (line[i] == ')' && depth > 0){
+            depth--;
+        }
+        else if ((line[i] == '*' || line[i] == '?') && depth == 0){
+            return 1;
+        }
+    }
     return 0;
 }
 

@@ -90,8 +90,11 @@ void parse_command(char line[], char *args[], int *argsc)
     while (token != NULL && *argsc < MAX_ARGS - 1)
     {
         if (glob_command(token)){
-            glob(token, GLOB_NOCHECK, NULL, &glob_buffer);
-            for (int i = 0; i < glob_buffer.gl_pathc && *argsc < MAX_ARGS - 1; i++){
+            
+            size_t past_glob_count = glob_used ? glob_buffer.gl_pathc : 0;
+
+            glob(token, GLOB_NOCHECK | (glob_used ? GLOB_APPEND : 0), NULL, &glob_buffer);
+            for (size_t i = past_glob_count; i < glob_buffer.gl_pathc && *argsc < MAX_ARGS - 1; i++){
                 args[(*argsc)++] = glob_buffer.gl_pathv[i];
             }
             glob_used = 1;                                                              // next time parse is used, it will know glob has been used in the previous parse, so it clears the previous globbed contents

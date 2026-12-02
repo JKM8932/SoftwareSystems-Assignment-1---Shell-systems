@@ -102,7 +102,7 @@ void parse_command(char line[], char *args[], int *argsc)
         else{
             args[(*argsc)++] = token;
         }
-        token = strtok(NULL, " ");
+        token = strtok(NULL, " \t");
     }
     args[*argsc] = NULL; ///args must be null terminated
 }

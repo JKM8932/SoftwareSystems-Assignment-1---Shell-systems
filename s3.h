@@ -43,14 +43,17 @@ void construct_shell_prompt(char shell_prompt[], char lwd[]);
 ///Checker-related functions
 void parse_command(char line[], char *args[], int *argsc);
 void parse_pipes(char line[], char *pipereqs[], int *pipereqc);
-void parse_batch(char line[], char *batches[], int *batchnum);
+void parse_batch_or_background(char line[], char *batches[], int background_index[], int *batchnum);
 void extract_subshell(char line[], char subshell_line[], char tail_line[]);
 int command_with_redirection(char line[]);
 int command_with_pipe(char line[]);
 int command_with_batch(char line[]);
 int glob_command(char line[]);
 int is_subshell(char line[]);
-void not_batch(char line[], char lwd[]);
+int background_ampersand_command(char line[], int i);
+
+///General functions
+void not_batch(char line[], char lwd[], int background_process);
 
 ///Directory-related
 void init_lwd(char lwd[]);
@@ -63,9 +66,9 @@ void child_with_input_redirected(char *args[], int argsc, char *in_loc);
 void child_with_output_redirected(char *args[], int argsc, char *out_loc);
 
 ///Program launching functions (add more as appropriate)
-void launch_program(char *args[], int argsc, int *FD_PREAD, int *FD_PWRITE);
-void launch_program_with_redirection(char *args[], int argsc, int *FD_PREAD, int *FD_PWRITE);
-void launch_program_pipe(char *pipereqs[], int pipereqc);
-void launch_program_batch(char *batches[], int batchnum, char lwd[]);
-void launch_subshell(char subshell[], char tail_line[]);
+pid_t launch_program(char *args[], int argsc, int *FD_PREAD, int *FD_PWRITE, int background_process);
+pid_t launch_program_with_redirection(char *args[], int argsc, int *FD_PREAD, int *FD_PWRITE, int background_process);
+void launch_program_pipe(char *pipereqs[], int pipereqc, int background_process);
+void launch_program_batch(char *batches[], int background_index[], int batchnum, char lwd[]);
+void launch_subshell(char subshell[], char tail_line[], int background_process);
 #endif

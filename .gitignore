@@ -4,3 +4,7 @@ var
 test_directory
 results
 sub
+all.out
+g.out
+sorted.txt
+fruits.txt

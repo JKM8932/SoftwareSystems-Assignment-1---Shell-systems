@@ -17,6 +17,9 @@ void construct_shell_prompt(char shell_prompt[], char lwd[])
 // Prints a shell prompt and reads input from the user
 void read_command_line(char line[], char lwd[])
 {
+    while (waitpid(-1, NULL, WNOHANG) > 0) {
+    
+    };
     char shell_prompt[MAX_PROMPT_LEN];
     construct_shell_prompt(shell_prompt, lwd);
     printf("%s", shell_prompt);
@@ -79,6 +82,7 @@ void parse_command(char line[], char *args[], int *argsc)
 {
     static glob_t glob_buffer;
     static int glob_used = 0;
+    // will tokenise if ' ' or '\t' are detected
     char *token = strtok(line, " \t");
     *argsc = 0;
 
@@ -141,35 +145,36 @@ void parse_pipes(char line[], char *pipereqs[], int *pipereqc)
     pipereqs[*pipereqc] = NULL;
 }
 // Batches, split into individual batches
-void parse_batch(char line[], char *batches[], int *batchnum)
+void parse_batch_or_background(char line[], char *batches[], int background_index[], int *batchnum)
 {
-    int batch_in_subshell = 0;
+    int depth = 0;
+    char *copy_line = line;
+    *batchnum = 0;
+
     for (int i = 0; line[i] != '\0'; i++){
         if(line[i] == '('){
-            batch_in_subshell++;
+            depth++;
         }
-        else if(line[i] == ')' && batch_in_subshell > 0){
-            batch_in_subshell--;
+        else if(line[i] == ')' && depth > 0){
+            depth--;
         }
-        else if (line[i] == ';' && batch_in_subshell > 0){
-            line[i] = '\x01';                                   // temporary override
+        else if ((line[i] == ';' || background_ampersand_command(line, i)) && depth == 0){
+            // if line[i] != '&', then that specific batch is not a background task
+            background_index[*batchnum] = (line[i] == '&');
+            line[i] = '\0';
+            batches[(*batchnum)++] = copy_line;
+            copy_line = &line[i+1];
         }
     }
 
 
-
-    char *batch = strtok(line, ";");
-    *batchnum   = 0;
-    while (batch != NULL){
-        for (int i = 0; batch[i] != '\0'; i++){
-            if (batch[i] == '\x01'){
-                batch[i] = ';';
-            }
-        }
-        batches[(*batchnum)++] = batch;
-        batch   = strtok(NULL, ";");
+    // after the last parse (i.e. ... & echo a, or ... ; echo a), there can still be a "batch" left
+    // the last parse (i.e. echo a) is definitely not an & (otherwise, it would have been parsed in previous step)
+    // so the last batch is not a background task, but is still a batch to parse_args later
+    if (*copy_line != '\0' && strspn(copy_line, " \t") != strlen(copy_line)){
+        background_index[*batchnum] = 0;
+        batches[(*batchnum)++] = copy_line;
     }
-    batches[(*batchnum)] = NULL;
 }
 
 // Split command line into subshell segment and non-subshell segment (tail_line);
@@ -227,9 +232,16 @@ void extract_subshell(char line[], char subshell_line[], char tail_line[]){
 int command_with_redirection(char line[])
 {
     if (line == NULL) return 0;
+    int depth = 0;
     for (int i = 0; line[i] != '\0'; i++){
-        if (line[i] == '<' || line[i] == '>'){     
-            return 1;        
+        if (line[i] == '('){
+            depth++;
+        }
+        else if (line[i] == ')' && depth > 0){
+            depth--;
+        }
+        else if ((line[i] == '<' || line[i] == '>') && depth == 0){
+            return 1;
         }
     }
     return 0;
@@ -266,7 +278,7 @@ int command_with_batch(char line[])
         else if (line[i] == ')' && depth > 0){
             depth--;
         }
-        else if (line[i] == ';' && depth == 0){
+        else if ((line[i] == ';' || background_ampersand_command(line, i)) && depth == 0){
             return 1;
         }
     }
@@ -302,7 +314,7 @@ int is_subshell(char line[])                        // check
 
     return 0;
 }
-
+// Check if glob
 int glob_command(char line[]){
     if (line == NULL) return 0;
 
@@ -320,11 +332,21 @@ int glob_command(char line[]){
     }
     return 0;
 }
+// Check if a background request 
+int background_ampersand_command(char line[], int i)
+{
+    if (line[i] != '&') return 0;
+    // && and &> are not valid background operators
+    if (line[i+1] == '&' || line[i+1] == '>') return 0;
+    // && and 2>&1 are not valid background operators
+    if (i > 0 && (line[i-1] == '&' || line[i-1] == '>')) return 0;
+    return 1;
+}
 
 //// ---------------------------------------------------------
 //// General function
 
-void not_batch(char line[], char lwd[]){
+void not_batch(char line[], char lwd[], int background_process){
     //Stores pointers to command arguments.
     ///The first element of the array is the command name.
     char *args[MAX_ARGS];
@@ -345,7 +367,7 @@ void not_batch(char line[], char lwd[]){
         ///Stores the number of individual pipe commands
         int pipereqc = 0;
         parse_pipes(line, pipereqs, &pipereqc);
-        launch_program_pipe(pipereqs, pipereqc);
+        launch_program_pipe(pipereqs, pipereqc, background_process);
     }
     
     // by default, subshell is put here as the program gives priority to batch, cd, or pipe first
@@ -356,20 +378,20 @@ void not_batch(char line[], char lwd[]){
         char subshell_line[MAX_LINE];
         char tail_line[MAX_LINE];
         extract_subshell(line, subshell_line, tail_line);
-        launch_subshell(subshell_line, tail_line);
+        launch_subshell(subshell_line, tail_line, background_process);
 
     }
 
     // Redirection
     else if (command_with_redirection(line)){
         parse_command(line, args, &argsc);
-        launch_program_with_redirection(args, argsc, NULL, NULL);
+        launch_program_with_redirection(args, argsc, NULL, NULL, background_process);
     }
 
     // Basic
     else {
         parse_command(line, args, &argsc);
-        launch_program(args, argsc, NULL, NULL);
+        launch_program(args, argsc, NULL, NULL, background_process);
     }
 }
 
@@ -388,17 +410,16 @@ void child(char *args[], int argsc)
 
 }
 // Basic launch function
-void launch_program(char *args[], int argsc, int *FD_PREAD, int *FD_PWRITE)
+pid_t launch_program(char *args[], int argsc, int *FD_PREAD, int *FD_PWRITE, int background_process)
 {
-    if (argsc == 0) return;                                 // if no argument -> no need to launch program
+    if (argsc == 0) return -1;                                 // if no argument -> no need to launch program
     if (strcmp(args[ARG_PROGNAME], "exit") == 0){
         exit(EXIT_SUCCESS);
     }
 
-    int wait_child = 1;
-    if (FD_PREAD != NULL || FD_PWRITE != NULL){
-        wait_child = 0;
-    }
+    //FD_PREAD or FD_PWRITE -> Pipe
+    //background_process -> background
+    int wait_child = (FD_PREAD == NULL && FD_PWRITE == NULL && !background_process);
 
     int rc = fork();
     if (rc < 0)
@@ -423,20 +444,28 @@ void launch_program(char *args[], int argsc, int *FD_PREAD, int *FD_PWRITE)
 
     else
     {
+        if (FD_PREAD != NULL){
+            close(*FD_PREAD);
+        }
+        if (FD_PWRITE != NULL){
+            close(*FD_PWRITE);
+        }
+
         if (wait_child){
             fprintf(stderr, "Parent (pid:%d)\n", getpid());
             waitpid(rc, NULL, 0);
         }
-        else{
-            if (FD_PREAD != NULL){
-                close(*FD_PREAD);
-            }
-            if (FD_PWRITE != NULL){
-                close(*FD_PWRITE);
-            }
-            fprintf(stderr, "(Read Pipe) Parent (pid:%d), Skipping...\n", getpid());
+        else if (background_process) {
+            fprintf(stderr, "(Read Pipe) (Background) Parent (pid:%d), Skipping...\n", rc);
+            fflush(stdout);
         }
+        else{
+            fprintf(stderr, "(Read Pipe) Parent (pid:%d), Skipping...\n", rc);
+        }
+        return rc;
     }
+
+    return -1;
 }
 
 /// Redirection
@@ -545,9 +574,9 @@ void locate_redirection_locations(char *args[], char **in_loc, char **out_loc, i
     }
 }
 // Launch function for redirection
-void launch_program_with_redirection(char *args[], int argsc, int *FD_PREAD, int *FD_PWRITE)
+pid_t launch_program_with_redirection(char *args[], int argsc, int *FD_PREAD, int *FD_PWRITE, int background_process)
 {
-    if (argsc == 0) return;
+    if (argsc == 0) return -1;
     int flagin = 0, flagout = 0;
     char *in_loc = NULL, *out_loc = NULL;
     locate_redirection_locations(args, &in_loc, &out_loc, &flagin, &flagout);
@@ -560,18 +589,22 @@ void launch_program_with_redirection(char *args[], int argsc, int *FD_PREAD, int
         exit(1);
     }
     else{
-        waitpid(rc, NULL, 0);
+        if (!background_process){
+            waitpid(rc, NULL, 0);
+        }
+        return rc;
     }
+    return -1;
 }
 
 
 /// Pipes
-void launch_program_pipe(char *pipereqs[], int pipereqc)
+void launch_program_pipe(char *pipereqs[], int pipereqc, int background_process)
 {
+    pid_t pids[MAX_PIPES];
     int prev_FD_PREAD = -1;
     char *args[MAX_ARGS];
     int argsc = 0;
-
     for (int i = 0; i < pipereqc; i++){
         int redir = command_with_redirection(pipereqs[i]);
         int next_pipe = (i + 1 < pipereqc);
@@ -589,27 +622,31 @@ void launch_program_pipe(char *pipereqs[], int pipereqc)
         parse_command(pipereqs[i], args, &argsc);
 
         if (redir){
-            launch_program_with_redirection(args, argsc, FD_PREAD, FD_PWRITE);
+            pids[i] = launch_program_with_redirection(args, argsc, FD_PREAD, FD_PWRITE, background_process);
         }
         else{
-            launch_program(args, argsc, FD_PREAD, FD_PWRITE);
+            pids[i] = launch_program(args, argsc, FD_PREAD, FD_PWRITE, background_process);
         }
 
         if (i > 0) close(prev_FD_PREAD);
         if (next_pipe) prev_FD_PREAD = fd[0];
     }
-    while (wait(NULL) > 0){
-
+    if (!background_process){
+        for (int i = 0; i < pipereqc; i++)
+            // in case pids[i] = -1
+            if (pids[i] > 0){
+                waitpid(pids[i], NULL, 0);
+            }
     }
 }
 
 
 /// Batch
 // launch function for batch command lines
-void launch_program_batch(char *batches[], int batchnum, char lwd[])
+void launch_program_batch(char *batches[], int background_index[], int batchnum, char lwd[])
 {
     for (int i = 0; i < batchnum; i++){
-        not_batch(batches[i], lwd);
+        not_batch(batches[i], lwd, background_index[i]);
     }
 }
 
@@ -622,18 +659,19 @@ void child_subshell_handler(char subshell[]){
     if (command_with_batch(subshell)){
         char *batches[MAX_LINE];
         int batchnum = 0;
-        parse_batch(subshell, batches, &batchnum);
-        launch_program_batch(batches, batchnum, lwd);
+        int background_index[MAX_LINE];
+        parse_batch_or_background(subshell, batches, background_index, &batchnum);
+        launch_program_batch(batches, background_index, batchnum, lwd);
     }
     else{
-        not_batch(subshell, lwd); 
+        not_batch(subshell, lwd, 0); 
     }
     // exit(0) is needed here as subshell is a forked process
     exit(0);
 }
 
 // this is the main "parent" function that creates the fork for a valid subshell
-void launch_subshell(char subshell[], char tail_line[])
+void launch_subshell(char subshell[], char tail_line[], int background_process)
 {
     char *tail_args[MAX_ARGS];
     int tail_argsc = 0;
@@ -659,7 +697,9 @@ void launch_subshell(char subshell[], char tail_line[])
         exit(0);
     }
     else{
-        waitpid(rc, NULL, 0);
+        if(!background_process){
+            waitpid(rc, NULL, 0);
+        }
     }
 }
    
